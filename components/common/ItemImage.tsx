@@ -4,20 +4,28 @@ import { Image } from 'expo-image';
 import { Ionicons } from '@expo/vector-icons';
 
 interface ItemImageProps {
-  imageUrl: string; // Now receives Cloudinary URL directly
+  imageUrl: string; // Receives Cloudinary URL directly
   style?: ViewStyle;
   contentFit?: 'contain' | 'cover' | 'fill' | 'scale-down';
   showOriginalSize?: boolean;
+  priority?: 'low' | 'normal' | 'high';
 }
 
-export default function ItemImage({ 
-  imageUrl, 
-  style, 
+// Inject Cloudinary auto-optimizations (quality + format + width) if not already present.
+// Only modifies Cloudinary URLs — all other URLs are returned unchanged.
+function optimizeCloudinaryUrl(url: string, width: number): string {
+  if (!url || !url.includes('res.cloudinary.com')) return url;
+  if (url.includes('/upload/w_') || url.includes('/upload/q_')) return url;
+  return url.replace('/upload/', `/upload/w_${width},q_auto,f_auto/`);
+}
+
+export default function ItemImage({
+  imageUrl,
+  style,
   contentFit = 'cover',
-  showOriginalSize = false 
+  showOriginalSize = false,
+  priority = 'normal',
 }: ItemImageProps) {
-  
-  // If no image URL, show placeholder
   if (!imageUrl) {
     return (
       <View style={[styles.itemImageContainer, style, styles.placeholderImage]}>
@@ -26,22 +34,22 @@ export default function ItemImage({
     );
   }
 
-  const containerStyle = showOriginalSize || style 
+  const containerStyle = showOriginalSize || style
     ? [styles.itemImageContainerFlexible, style]
     : styles.itemImageContainer;
 
   const imageContentFit = showOriginalSize ? 'contain' : contentFit;
+  // 300px covers thumbnails at all densities (50–80px display size × up to 3× DPI)
+  const optimizedUrl = optimizeCloudinaryUrl(imageUrl, 300);
 
   return (
     <View style={containerStyle}>
       <Image
-        source={{ uri: imageUrl }}
+        source={{ uri: optimizedUrl }}
         style={styles.itemImage}
         contentFit={imageContentFit}
         transition={300}
-        priority="high"
-        // Optional: Add Cloudinary transformations
-        // For smaller thumbnails: imageUrl + '?w_400,h_400,c_fill,q_auto,f_auto'
+        priority={priority}
       />
     </View>
   );
@@ -49,16 +57,16 @@ export default function ItemImage({
 
 const styles = StyleSheet.create({
   itemImageContainer: {
-    width: "100%",
+    width: '100%',
     height: 50,
     borderRadius: 12,
-    overflow: "hidden",
+    overflow: 'hidden',
   },
   itemImageContainerFlexible: {
-    width: "100%",
-    height: "100%",
+    width: '100%',
+    height: '100%',
     borderRadius: 0,
-    overflow: "hidden",
+    overflow: 'hidden',
   },
   itemImage: {
     width: '100%',

@@ -40,29 +40,32 @@ export const getAllShopsForVerification = query({
       };
     }
 
-    // Otherwise, return all shops (backward compatible)
+    // Otherwise, return shops with a safe limit (backward compatible)
     const shops = await ctx.db
       .query("shops")
-      .collect();
+      .order("desc")
+      .take(200);
 
-    // Get shopkeeper details for each shop
-    const shopsWithOwners = await Promise.all(
-      shops.map(async (shop) => {
-        const owner = await ctx.db.get(shop.ownerUid);
-        return {
-          _id: shop._id,
-          name: shop.name,
-          category: shop.category,
-          isOpen: shop.isOpen,
-          isVerified: shop.isVerified || false,
-          verifiedAt: shop.verifiedAt,
-          createdAt: shop._creationTime,
-          lastUpdated: shop.lastUpdated,
-          ownerName: owner?.name || "Unknown",
-          ownerEmail: owner?.email || "Unknown",
-        };
-      })
-    );
+    // Batch-fetch all owners in parallel instead of N sequential calls
+    const ownerIds = [...new Set(shops.map(s => s.ownerUid))];
+    const owners = await Promise.all(ownerIds.map(id => ctx.db.get(id)));
+    const ownerMap = new Map(owners.filter(Boolean).map(o => [o!._id, o!]));
+
+    const shopsWithOwners = shops.map(shop => {
+      const owner = ownerMap.get(shop.ownerUid);
+      return {
+        _id: shop._id,
+        name: shop.name,
+        category: shop.category,
+        isOpen: shop.isOpen,
+        isVerified: shop.isVerified || false,
+        verifiedAt: shop.verifiedAt,
+        createdAt: shop._creationTime,
+        lastUpdated: shop.lastUpdated,
+        ownerName: owner?.name || "Unknown",
+        ownerEmail: owner?.email || "Unknown",
+      };
+    });
 
     return shopsWithOwners.sort((a, b) => b.createdAt - a.createdAt);
   },
@@ -72,28 +75,28 @@ export const getAllShopsForVerification = query({
 export const getAllShopsForVerificationLegacy = query({
   args: {},
   handler: async (ctx) => {
-    const shops = await ctx.db
-      .query("shops")
-      .collect();
+    const shops = await ctx.db.query("shops").order("desc").take(200);
 
-    // Get shopkeeper details for each shop
-    const shopsWithOwners = await Promise.all(
-      shops.map(async (shop) => {
-        const owner = await ctx.db.get(shop.ownerUid);
-        return {
-          _id: shop._id,
-          name: shop.name,
-          category: shop.category,
-          isOpen: shop.isOpen,
-          isVerified: shop.isVerified || false,
-          verifiedAt: shop.verifiedAt,
-          createdAt: shop._creationTime,
-          lastUpdated: shop.lastUpdated,
-          ownerName: owner?.name || "Unknown",
-          ownerEmail: owner?.email || "Unknown",
-        };
-      })
-    );
+    // Batch-fetch owners in parallel
+    const ownerIds = [...new Set(shops.map(s => s.ownerUid))];
+    const owners = await Promise.all(ownerIds.map(id => ctx.db.get(id)));
+    const ownerMap = new Map(owners.filter(Boolean).map(o => [o!._id, o!]));
+
+    const shopsWithOwners = shops.map(shop => {
+      const owner = ownerMap.get(shop.ownerUid);
+      return {
+        _id: shop._id,
+        name: shop.name,
+        category: shop.category,
+        isOpen: shop.isOpen,
+        isVerified: shop.isVerified || false,
+        verifiedAt: shop.verifiedAt,
+        createdAt: shop._creationTime,
+        lastUpdated: shop.lastUpdated,
+        ownerName: owner?.name || "Unknown",
+        ownerEmail: owner?.email || "Unknown",
+      };
+    });
 
     return shopsWithOwners.sort((a, b) => b.createdAt - a.createdAt);
   },
@@ -137,12 +140,16 @@ export const unverifyShop = mutation({
 export const getVerificationStats = query({
   args: {},
   handler: async (ctx) => {
-    const allShops = await ctx.db.query("shops").collect();
-    
+    // Use the verification index to count verified shops without full table scan
+    const [verifiedShops, allShops] = await Promise.all([
+      ctx.db.query("shops").withIndex("by_verification", (q) => q.eq("isVerified", true)).take(2000),
+      ctx.db.query("shops").take(2000),
+    ]);
+
     const total = allShops.length;
-    const verified = allShops.filter(shop => shop.isVerified).length;
+    const verified = verifiedShops.length;
     const pending = total - verified;
-    
+
     return {
       total,
       verified,
@@ -157,30 +164,32 @@ export const getRecentShops = query({
   args: {},
   handler: async (ctx) => {
     const sevenDaysAgo = Date.now() - (7 * 24 * 60 * 60 * 1000);
-    
+
     const shops = await ctx.db
       .query("shops")
-      .filter((q) => q.gte(q.field("_creationTime"), sevenDaysAgo))
-      .collect();
+      .withIndex("by_creation", (q) => q.gte("createdAt", sevenDaysAgo))
+      .order("desc")
+      .take(200);
 
-    const shopsWithOwners = await Promise.all(
-      shops.map(async (shop) => {
-        const owner = await ctx.db.get(shop.ownerUid);
-        return {
-          _id: shop._id,
-          name: shop.name,
-          category: shop.category,
-          isOpen: shop.isOpen,
-          isVerified: shop.isVerified || false,
-          verifiedAt: shop.verifiedAt,
-          createdAt: shop._creationTime,
-          lastUpdated: shop.lastUpdated,
-          ownerName: owner?.name || "Unknown",
-          ownerEmail: owner?.email || "Unknown",
-        };
-      })
-    );
+    // Batch-fetch owners in parallel
+    const ownerIds = [...new Set(shops.map(s => s.ownerUid))];
+    const owners = await Promise.all(ownerIds.map(id => ctx.db.get(id)));
+    const ownerMap = new Map(owners.filter(Boolean).map(o => [o!._id, o!]));
 
-    return shopsWithOwners.sort((a, b) => b.createdAt - a.createdAt);
+    return shops.map(shop => {
+      const owner = ownerMap.get(shop.ownerUid);
+      return {
+        _id: shop._id,
+        name: shop.name,
+        category: shop.category,
+        isOpen: shop.isOpen,
+        isVerified: shop.isVerified || false,
+        verifiedAt: shop.verifiedAt,
+        createdAt: shop._creationTime,
+        lastUpdated: shop.lastUpdated,
+        ownerName: owner?.name || "Unknown",
+        ownerEmail: owner?.email || "Unknown",
+      };
+    }).sort((a, b) => b.createdAt - a.createdAt);
   },
 });

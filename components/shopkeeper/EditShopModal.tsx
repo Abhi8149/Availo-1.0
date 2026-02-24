@@ -989,52 +989,6 @@ export default function EditShopModal({
                 }}
               />
             </View>
-
-            <View style={styles.coordinatesContainer}>
-              <View style={[styles.inputGroup, { flex: 1 }]}>
-                <Text style={styles.label}>Latitude *</Text>
-                <TextInput
-                  style={[
-                    styles.input,
-                    styles.coordinateInput,
-                    styles.readOnlyInput,
-                  ]}
-                  value={latitude}
-                  placeholder="Auto-filled"
-                  keyboardType="numeric"
-                  editable={false}
-                  placeholderTextColor="#888"
-                />
-              </View>
-              <View style={[styles.inputGroup, { flex: 1 }]}>
-                <Text style={styles.label}>Longitude *</Text>
-                <TextInput
-                  style={[
-                    styles.input,
-                    styles.coordinateInput,
-                    styles.readOnlyInput,
-                  ]}
-                  value={longitude}
-                  placeholder="Auto-filled"
-                  keyboardType="numeric"
-                  editable={false}
-                  placeholderTextColor="#888"
-                />
-              </View>
-            </View>
-
-            <View style={styles.coordinatesHint}>
-              <Ionicons
-                name="information-circle-outline"
-                size={16}
-                color="#6B7280"
-              />
-              <Text style={styles.hintText}>
-                Coordinates will be auto-filled when you select an address from
-                the search results.
-              </Text>
-            </View>
-
             {/* Business Hours Section */}
             <View style={styles.inputGroup}>
               <Text style={styles.label}>Business Hours</Text>

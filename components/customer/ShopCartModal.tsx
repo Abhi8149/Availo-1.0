@@ -1,10 +1,10 @@
-import React from 'react';
+import React, { useMemo, useCallback } from 'react';
 import {
   View,
   Text,
   StyleSheet,
   Modal,
-  ScrollView,
+  FlatList,
   TouchableOpacity,
   Alert,
 } from 'react-native';
@@ -12,25 +12,30 @@ import { Ionicons } from '@expo/vector-icons';
 import { Id } from '../../convex/_generated/dataModel';
 import ItemImage from '../common/ItemImage';
 
-import { CartItem } from "../../types/interfaces";
+import { CartItem } from '../../types/interfaces';
 
 interface ShopCartModalProps {
   visible: boolean;
   onClose: () => void;
   cartItems: CartItem[];
-  shopId: Id<"shops">;
+  shopId: Id<'shops'>;
   shopName: string;
   onBookNow: (items: CartItem[]) => void;
-  onRemoveFromCart: (itemId: Id<"items">) => void;
-  onUpdateQuantity?: (itemId: Id<"items">, newQuantity: number) => void;
-  onIncreaseQuantity?: (itemId: Id<"items">) => void;
-  onDecreaseQuantity?: (itemId: Id<"items">) => void;
-  onViewOrders?: () => void; // New prop to open orders modal
-  hasOrders?: boolean; // New prop to check if customer has any orders
+  onRemoveFromCart: (itemId: Id<'items'>) => void;
+  onUpdateQuantity?: (itemId: Id<'items'>, newQuantity: number) => void;
+  onIncreaseQuantity?: (itemId: Id<'items'>) => void;
+  onDecreaseQuantity?: (itemId: Id<'items'>) => void;
+  onViewOrders?: () => void;
+  hasOrders?: boolean;
   hasDelivery?: boolean;
 }
 
-export default function ShopCartModal({
+function formatPrice(price?: number) {
+  if (!price) return 'Price not specified';
+  return `₹${price}`;
+}
+
+const ShopCartModal = React.memo(function ShopCartModal({
   visible,
   onClose,
   cartItems,
@@ -44,27 +49,129 @@ export default function ShopCartModal({
   hasOrders = false,
   hasDelivery = true,
 }: ShopCartModalProps) {
-  // Filter items for this shop only
-  const shopCartItems = cartItems.filter(item => item.shopId === shopId);
+  // Filter items for this shop only – recalculates only when cartItems or shopId changes
+  const shopCartItems = useMemo(
+    () => cartItems.filter(item => item.shopId === shopId),
+    [cartItems, shopId]
+  );
 
-  const calculateTotal = () => {
-    return shopCartItems.reduce((total, item) => {
-      return total + (item.price || 0) * item.quantity;
-    }, 0);
-  };
+  // Total – recalculates only when shopCartItems changes
+  const totalAmount = useMemo(
+    () => shopCartItems.reduce((sum, item) => sum + (item.price || 0) * item.quantity, 0),
+    [shopCartItems]
+  );
 
-  const handleBookNow = () => {
+  const handleBookNow = useCallback(() => {
     if (shopCartItems.length === 0) {
       Alert.alert('Cart Empty', 'Add items to cart before booking');
       return;
     }
     onBookNow(shopCartItems);
-  };
+  }, [shopCartItems, onBookNow]);
 
-  const formatPrice = (price?: number) => {
-    if (!price) return "Price not specified";
-    return `₹${price}`;
-  };
+  const renderCartItem = useCallback(({ item }: { item: CartItem }) => (
+    <View key={item._id} style={styles.cartItem}>
+      {/* Item Image */}
+      <View style={styles.imageContainer}>
+        {item.imageId ? (
+          <ItemImage
+            imageUrl={item.imageId}
+            style={styles.itemImage}
+            contentFit="cover"
+          />
+        ) : (
+          <View style={[styles.itemImage, styles.noImage]}>
+            <Ionicons name="image-outline" size={24} color="#9CA3AF" />
+          </View>
+        )}
+      </View>
+
+      {/* Item Details */}
+      <View style={styles.itemDetails}>
+        <Text style={styles.itemName}>{item.name}</Text>
+        <Text style={styles.itemPrice}>{formatPrice(item.price)}</Text>
+        <Text style={styles.itemTotal}>
+          Subtotal: {formatPrice((item.price || 0) * item.quantity)}
+        </Text>
+      </View>
+
+      {/* Quantity Controls */}
+      <View style={styles.quantityControls}>
+        <TouchableOpacity
+          style={[styles.quantityButton, item.quantity === 1 && styles.quantityButtonDisabled]}
+          onPress={() => {
+            if (item.quantity === 1) {
+              onRemoveFromCart(item._id);
+            } else {
+              onDecreaseQuantity?.(item._id);
+            }
+          }}
+        >
+          <Ionicons
+            name={item.quantity === 1 ? 'trash-outline' : 'remove-outline'}
+            size={16}
+            color={item.quantity === 1 ? '#DC2626' : '#374151'}
+          />
+        </TouchableOpacity>
+
+        <Text style={styles.quantityText}>{item.quantity}</Text>
+
+        <TouchableOpacity
+          style={styles.quantityButton}
+          onPress={() => onIncreaseQuantity?.(item._id)}
+        >
+          <Ionicons name="add-outline" size={16} color="#374151" />
+        </TouchableOpacity>
+      </View>
+    </View>
+  ), [onRemoveFromCart, onDecreaseQuantity, onIncreaseQuantity]);
+
+  const ListHeader = useMemo(() => (
+    <>
+      <Text style={styles.shopName}>{shopName}</Text>
+
+      {onViewOrders && hasOrders && (
+        <TouchableOpacity style={styles.viewOrdersButton} onPress={onViewOrders}>
+          <Ionicons name="receipt-outline" size={20} color="#2563EB" />
+          <Text style={styles.viewOrdersButtonText}>View Your Orders</Text>
+          <Ionicons name="chevron-forward" size={16} color="#2563EB" />
+        </TouchableOpacity>
+      )}
+    </>
+  ), [shopName, onViewOrders, hasOrders]);
+
+  const ListFooter = useMemo(() => {
+    if (shopCartItems.length === 0) return null;
+    return (
+      <>
+        <View style={styles.totalSection}>
+          <Text style={styles.totalLabel}>Total Amount</Text>
+          <Text style={styles.totalAmount}>{formatPrice(totalAmount)}</Text>
+        </View>
+
+        <TouchableOpacity
+          style={[styles.bookButton, !hasDelivery && styles.bookButtonDisabled]}
+          onPress={hasDelivery ? handleBookNow : undefined}
+          disabled={!hasDelivery}
+        >
+          <Ionicons name="bicycle" size={20} color={hasDelivery ? '#FFFFFF' : '#9CA3AF'} />
+          <Text style={[styles.bookButtonText, !hasDelivery && styles.bookButtonTextDisabled]}>
+            {hasDelivery ? 'Book Now' : 'Delivery Not Available'}
+          </Text>
+        </TouchableOpacity>
+      </>
+    );
+  }, [shopCartItems.length, totalAmount, hasDelivery, handleBookNow]);
+
+  const EmptyComponent = useMemo(() => (
+    <View style={styles.emptyCartContainer}>
+      <Ionicons name="cart-outline" size={48} color="#9CA3AF" />
+      <Text style={styles.emptyCartText}>Your cart is empty</Text>
+      <Text style={styles.emptyCartSubtext}>
+        Add items from the shop to place an order
+      </Text>
+    </View>
+  ), []);
 
   return (
     <Modal
@@ -83,124 +190,25 @@ export default function ShopCartModal({
           <View style={{ width: 24 }} />
         </View>
 
-        <ScrollView style={styles.content} showsVerticalScrollIndicator={false}>
-          <Text style={styles.shopName}>{shopName}</Text>
-          
-          {/* View Your Orders Button */}
-          {onViewOrders && hasOrders && (
-            <TouchableOpacity 
-              style={styles.viewOrdersButton}
-              onPress={onViewOrders}
-            >
-              <Ionicons name="receipt-outline" size={20} color="#2563EB" />
-              <Text style={styles.viewOrdersButtonText}>View Your Orders</Text>
-              <Ionicons name="chevron-forward" size={16} color="#2563EB" />
-            </TouchableOpacity>
-          )}
-          
-          {shopCartItems.length > 0 ? (
-            <>
-              {/* Cart Items */}
-              {shopCartItems.map((item) => (
-                <View key={item._id} style={styles.cartItem}>
-                  {/* Item Image */}
-                  <View style={styles.imageContainer}>
-                    {item.imageId ? (
-                      <ItemImage
-                        imageUrl={item.imageId}
-                        style={styles.itemImage}
-                        contentFit="cover"
-                      />
-                    ) : (
-                      <View style={[styles.itemImage, styles.noImage]}>
-                        <Ionicons name="image-outline" size={24} color="#9CA3AF" />
-                      </View>
-                    )}
-                  </View>
-
-                  {/* Item Details */}
-                  <View style={styles.itemDetails}>
-                    <Text style={styles.itemName}>{item.name}</Text>
-                    <Text style={styles.itemPrice}>{formatPrice(item.price)}</Text>
-                    <Text style={styles.itemTotal}>
-                      Subtotal: {formatPrice((item.price || 0) * item.quantity)}
-                    </Text>
-                  </View>
-
-                  {/* Quantity Controls */}
-                  <View style={styles.quantityControls}>
-                    <TouchableOpacity
-                      style={[styles.quantityButton, item.quantity === 1 && styles.quantityButtonDisabled]}
-                      onPress={() => {
-                        if (item.quantity === 1) {
-                          onRemoveFromCart(item._id);
-                        } else {
-                          onDecreaseQuantity?.(item._id);
-                        }
-                      }}
-                    >
-                      <Ionicons 
-                        name={item.quantity === 1 ? "trash-outline" : "remove-outline"} 
-                        size={16} 
-                        color={item.quantity === 1 ? "#DC2626" : "#374151"} 
-                      />
-                    </TouchableOpacity>
-                    
-                    <Text style={styles.quantityText}>{item.quantity}</Text>
-                    
-                    <TouchableOpacity
-                      style={styles.quantityButton}
-                      onPress={() => onIncreaseQuantity?.(item._id)}
-                    >
-                      <Ionicons name="add-outline" size={16} color="#374151" />
-                    </TouchableOpacity>
-                  </View>
-                </View>
-              ))}
-
-              {/* Total Section */}
-              <View style={styles.totalSection}>
-                <Text style={styles.totalLabel}>Total Amount</Text>
-                <Text style={styles.totalAmount}>{formatPrice(calculateTotal())}</Text>
-              </View>
-
-              {/* Book Now Button */}
-              <TouchableOpacity 
-                style={[
-                  styles.bookButton,
-                  !hasDelivery && styles.bookButtonDisabled
-                ]} 
-                onPress={hasDelivery ? handleBookNow : undefined}
-                disabled={!hasDelivery}
-              >
-                <Ionicons 
-                  name="bicycle" 
-                  size={20} 
-                  color={hasDelivery ? "#FFFFFF" : "#9CA3AF"} 
-                />
-                <Text style={[
-                  styles.bookButtonText,
-                  !hasDelivery && styles.bookButtonTextDisabled
-                ]}>
-                  {hasDelivery ? "Book Now" : "Delivery Not Available"}
-                </Text>
-              </TouchableOpacity>
-            </>
-          ) : (
-            // Empty Cart Message
-            <View style={styles.emptyCartContainer}>
-              <Ionicons name="cart-outline" size={48} color="#9CA3AF" />
-              <Text style={styles.emptyCartText}>Your cart is empty</Text>
-              <Text style={styles.emptyCartSubtext}>
-                Add items from the shop to place an order
-              </Text>
-            </View>
-          )}
-        </ScrollView>
+        <FlatList
+          data={shopCartItems}
+          renderItem={renderCartItem}
+          keyExtractor={item => item._id}
+          ListHeaderComponent={ListHeader}
+          ListFooterComponent={ListFooter}
+          ListEmptyComponent={EmptyComponent}
+          showsVerticalScrollIndicator={false}
+          style={styles.content}
+          removeClippedSubviews={true}
+          maxToRenderPerBatch={10}
+          windowSize={5}
+        />
       </View>
     </Modal>
   );
-}
+});
+
+export default ShopCartModal;
 
 const styles = StyleSheet.create({
   container: {

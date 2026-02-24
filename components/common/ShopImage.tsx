@@ -4,20 +4,29 @@ import { Image } from 'expo-image';
 import { Ionicons } from '@expo/vector-icons';
 
 interface ShopImageProps {
-  imageUrl?: string; // Now receives Cloudinary URL directly
+  imageUrl?: string; // Receives Cloudinary URL directly
   style?: ViewStyle;
   contentFit?: 'contain' | 'cover' | 'fill' | 'scale-down';
   showOriginalSize?: boolean;
+  priority?: 'low' | 'normal' | 'high';
 }
 
-export default function ShopImage({ 
+// Inject Cloudinary auto-optimizations (quality + format + width) if not already present.
+// Only modifies Cloudinary URLs — all other URLs are returned unchanged.
+function optimizeCloudinaryUrl(url: string, width: number): string {
+  if (!url || !url.includes('res.cloudinary.com')) return url;
+  // Skip if transformations are already applied
+  if (url.includes('/upload/w_') || url.includes('/upload/q_')) return url;
+  return url.replace('/upload/', `/upload/w_${width},q_auto,f_auto/`);
+}
+
+export default function ShopImage({
   imageUrl,
-  style, 
+  style,
   contentFit = 'cover',
-  showOriginalSize = false 
+  showOriginalSize = false,
+  priority = 'normal',
 }: ShopImageProps) {
-  
-  // If no image URL, show placeholder
   if (!imageUrl) {
     return (
       <View style={[styles.shopImageContainer, style, styles.placeholderContainer]}>
@@ -26,22 +35,22 @@ export default function ShopImage({
     );
   }
 
-  const containerStyle = showOriginalSize || style 
+  const containerStyle = showOriginalSize || style
     ? [styles.shopImageContainerFlexible, style]
     : styles.shopImageContainer;
 
   const imageContentFit = showOriginalSize ? 'contain' : contentFit;
+  // Use 800px width for shop hero images (fits most device widths at 1×–2× density)
+  const optimizedUrl = optimizeCloudinaryUrl(imageUrl, 800);
 
   return (
     <View style={containerStyle}>
       <Image
-        source={{ uri: imageUrl }}
+        source={{ uri: optimizedUrl }}
         style={styles.shopImage}
         contentFit={imageContentFit}
         transition={300}
-        priority="high"
-        // Optional: Add Cloudinary transformations via URL
-        // For example: imageUrl + '?w=800&q=auto&f=auto'
+        priority={priority}
       />
     </View>
   );
@@ -49,22 +58,22 @@ export default function ShopImage({
 
 const styles = StyleSheet.create({
   shopImageContainer: {
-    width: "100%",
+    width: '100%',
     height: 120,
     borderRadius: 12,
-    overflow: "hidden",
+    overflow: 'hidden',
     marginBottom: 16,
   },
   shopImageContainerFlexible: {
-    width: "100%",
-    height: "100%",
+    width: '100%',
+    height: '100%',
     borderRadius: 0,
-    overflow: "hidden",
+    overflow: 'hidden',
     marginBottom: 0,
   },
   shopImage: {
-    width: "100%",
-    height: "100%",
+    width: '100%',
+    height: '100%',
   },
   placeholderContainer: {
     backgroundColor: '#F3F4F6',

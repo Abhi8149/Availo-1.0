@@ -11,6 +11,7 @@ import { useQuery, useMutation } from "convex/react";
 import { api } from "../convex/_generated/api";
 import { Id } from "../convex/_generated/dataModel";
 import { useUser, useAuth } from "@clerk/clerk-expo";
+import { useOneSignalTokenRefresh } from "../hooks/useOneSignalTokenRefresh";
 
 export default function Index() {
   const [currentUser, setCurrentUser] = useState<Id<"users"> | null>(null);
@@ -23,6 +24,9 @@ export default function Index() {
   const user = useQuery(api.users.getUser, currentUser ? { userId: currentUser } : "skip");
   const getUserByEmail = useMutation(api.users.getUserByEmail);
   const getUserByClerkId = useMutation(api.users.getUserByClerkId);
+
+  // Refresh OneSignal Player ID every time the app opens or comes to foreground
+  useOneSignalTokenRefresh(currentUser);
 
   /**
    * Check for both local auth and Clerk sessions

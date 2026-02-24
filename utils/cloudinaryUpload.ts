@@ -126,22 +126,28 @@ export class CloudinaryUpload {
   }
 
   /**
-   * Upload multiple images
+   * Upload multiple images in parallel (max 3 concurrent to respect Cloudinary limits)
    */
   static async uploadMultipleImages(
     uris: string[],
     folder: 'shops' | 'items' | 'advertisements',
     optimize: 'shop' | 'item' | 'advertisement' = 'item'
   ): Promise<string[]> {
-    const results:string[]=[];
-    
-    for (let i = 0; i < uris.length; i++) {
-      console.log(`Uploading image ${i + 1} of ${uris.length}...`);
-      const url = await this.uploadImage(uris[i], folder, optimize);
-      if (url) {
-          results.push(url);
-      }
+    const CONCURRENCY = 3;
+    const results: string[] = [];
+
+    // Process in batches of CONCURRENCY
+    for (let i = 0; i < uris.length; i += CONCURRENCY) {
+      const batch = uris.slice(i, i + CONCURRENCY);
+      const batchResults = await Promise.all(
+        batch.map((uri, idx) => {
+          console.log(`Uploading image ${i + idx + 1} of ${uris.length}...`);
+          return this.uploadImage(uri, folder, optimize);
+        })
+      );
+      results.push(...batchResults.filter((url): url is string => url !== null));
     }
+
     return results;
   }
 }

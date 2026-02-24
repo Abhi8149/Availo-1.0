@@ -129,7 +129,7 @@ export const updateShop = mutation({
 export const getAllShops = query({
   args: {},
   handler: async (ctx) => {
-    return await ctx.db.query("shops").collect();
+    return await ctx.db.query("shops").order("desc").take(500);
   },
 });
 
@@ -149,40 +149,51 @@ export const getOpenShops = query({
     return await ctx.db
       .query("shops")
       .withIndex("by_status", (q) => q.eq("isOpen", true))
-      .collect();
+      .take(500);
   },
 });
 
 export const searchShops = query({
-  args: { 
+  args: {
     searchTerm: v.optional(v.string()),
     category: v.optional(v.string()),
     isOpen: v.optional(v.boolean()),
     paginationOpts: v.optional(paginationOptsValidator),
   },
   handler: async (ctx, args) => {
-    let shops = await ctx.db.query("shops").collect();
+    let shops: any[];
 
-    // Filter by category if provided
-    if (args.category) {
-      shops = shops.filter(shop => shop.category === args.category);
+    // Use the most specific index available to minimise rows scanned
+    if (args.category && args.isOpen !== undefined) {
+      shops = await ctx.db
+        .query("shops")
+        .withIndex("by_category_status", (q) =>
+          q.eq("category", args.category!).eq("isOpen", args.isOpen!)
+        )
+        .take(500);
+    } else if (args.category) {
+      shops = await ctx.db
+        .query("shops")
+        .withIndex("by_category", (q) => q.eq("category", args.category!))
+        .take(500);
+    } else if (args.isOpen !== undefined) {
+      shops = await ctx.db
+        .query("shops")
+        .withIndex("by_status", (q) => q.eq("isOpen", args.isOpen!))
+        .take(500);
+    } else {
+      shops = await ctx.db.query("shops").order("desc").take(500);
     }
 
-    // Filter by status if provided
-    if (args.isOpen !== undefined) {
-      shops = shops.filter(shop => shop.isOpen === args.isOpen);
-    }
-
-    // Filter by search term if provided and not empty
+    // Apply search term filter in-memory (after index narrows the set)
     if (args.searchTerm && args.searchTerm.trim().length > 0) {
       const searchLower = args.searchTerm.toLowerCase().trim();
-      shops = shops.filter(shop => 
+      shops = shops.filter(shop =>
         shop.name.toLowerCase().includes(searchLower) ||
         shop.category.toLowerCase().includes(searchLower) ||
         (shop.location.address && shop.location.address.toLowerCase().includes(searchLower))
       );
     }
-    
 
     return shops;
   },
@@ -191,23 +202,25 @@ export const searchShops = query({
 export const clearExpiredEstimatedTimes = mutation({
   args: {},
   handler: async (ctx) => {
-    const shops = await ctx.db.query("shops").collect();
+    // Only load shops that have an estimatedTime to avoid scanning the full table
+    const shops = await ctx.db
+      .query("shops")
+      .filter((q) => q.neq(q.field("estimatedTime"), undefined))
+      .take(200);
+
     const now = Date.now();
-    
-    for (const shop of shops) {
-      if (shop.estimatedTime) {
-        const { hours, minutes } = shop.estimatedTime;
-        const estimatedTimeInMs = (hours * 60 + minutes) * 60 * 1000;
-        const timeSinceLastUpdate = now - shop.lastUpdated;
-        
-        // If the estimated time has passed, clear it
-        if (timeSinceLastUpdate >= estimatedTimeInMs) {
-          await ctx.db.patch(shop._id, {
-            estimatedTime: undefined,
-          });
-        }
-      }
-    }
+
+    const expired = shops.filter(shop => {
+      if (!shop.estimatedTime) return false;
+      const { hours, minutes } = shop.estimatedTime;
+      const estimatedTimeInMs = (hours * 60 + minutes) * 60 * 1000;
+      return now - shop.lastUpdated >= estimatedTimeInMs;
+    });
+
+    // Patch all expired shops in parallel
+    await Promise.all(
+      expired.map(shop => ctx.db.patch(shop._id, { estimatedTime: undefined }))
+    );
   },
 });
 
@@ -227,13 +240,13 @@ export const getShop = query({
 export const getAllItems = query({
   args: {},
   handler: async (ctx) => {
-    return await ctx.db.query("items").collect();
+    return await ctx.db.query("items").order("desc").take(500);
   },
 });
 
 export const getAllAdvertisements = query({
   args: {},
   handler: async (ctx) => {
-    return await ctx.db.query("advertisements").collect();
+    return await ctx.db.query("advertisements").order("desc").take(200);
   },
 });

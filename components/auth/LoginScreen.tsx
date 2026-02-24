@@ -216,6 +216,13 @@ export default function LoginScreen({ onAuthSuccess, onSwitchToRegister, onForgo
           // Don't fail the login process for this
         }
 
+        // Save auth data BEFORE calling onAuthSuccess to prevent black flash during transition
+        await saveAuthData({
+          userId: user._id.toString(),
+          role: user.role,
+        });
+        console.log('✅ [LOGIN] Auth data saved before transition');
+
         onAuthSuccess(user._id);
       }
     } catch (error: any) {

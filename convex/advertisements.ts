@@ -93,10 +93,8 @@ export const deleteAdvertisement = mutation({
       .withIndex("by_advertisement", (q) => q.eq("advertisementId", args.advertisementId))
       .collect();
     
-    // Delete all related notifications
-    for (const notification of relatedNotifications) {
-      await ctx.db.delete(notification._id);
-    }
+    // Delete all related notifications in parallel
+    await Promise.all(relatedNotifications.map(n => ctx.db.delete(n._id)));
     
     // Then delete the advertisement itself
     await ctx.db.delete(args.advertisementId);
@@ -145,34 +143,20 @@ export const sendNotificationsToNearbyUsers = mutation({
 
     console.log(`📍 Found ${nearbyUsers.length} nearby users within ${args.radiusKm}km radius for in-app notifications`);
 
-    let notificationCount = 0;
-    let skippedCount = 0;
-    
-    for (const user of nearbyUsers) {
-      // Check if this specific user already has a notification for this advertisement
-      // const existingNotification = await ctx.db
-      //   .query("notifications")
-      //   .withIndex("by_advertisement_recipient", (q) => 
-      //     q.eq("advertisementId", args.advertisementId).eq("recipientUserId", user._id)
-      //   )
-      //   .first();
-      
-      // if (existingNotification) {
-      //   skippedCount++;
-      //   continue; // Skip this user, they already have this notification
-      // }
-
-      // Create notification for this nearby user only
-      await ctx.db.insert("notifications", {
-        advertisementId: args.advertisementId,
-        recipientUserId: user._id,
-        shopId: advertisement.shopId,
-        message: advertisement.message,
-        isRead: false,
-        sentAt: Date.now(),
-      });
-      notificationCount++;
-    }
+    // Insert all notifications for nearby users in parallel
+    await Promise.all(
+      nearbyUsers.map(user =>
+        ctx.db.insert("notifications", {
+          advertisementId: args.advertisementId,
+          recipientUserId: user._id,
+          shopId: advertisement.shopId,
+          message: advertisement.message,
+          isRead: false,
+          sentAt: Date.now(),
+        })
+      )
+    );
+    const notificationCount = nearbyUsers.length;
 
     // Update advertisement with notification count
     await ctx.db.patch(args.advertisementId, {
@@ -180,12 +164,12 @@ export const sendNotificationsToNearbyUsers = mutation({
       updatedAt: Date.now(),
     });
 
-    console.log(`✅ Created ${notificationCount} in-app notifications for nearby users, skipped ${skippedCount} existing notifications`);
+    console.log(`✅ Created ${notificationCount} in-app notifications for nearby users`);
 
     return {
       sent: notificationCount,
-      skipped: skippedCount,
-      total: notificationCount + skippedCount,
+      skipped: 0,
+      total: notificationCount,
       nearbyUsersCount: nearbyUsers.length
     };
   },
@@ -345,23 +329,24 @@ export const checkPlayerSubscription = action({
 export const cleanupShopkeeperSelfNotifications = mutation({
   args: {},
   handler: async (ctx, args) => {
-    // Get all notifications
-    const allNotifications = await ctx.db.query("notifications").collect();
-    
-    let deletedCount = 0;
-    
-    // Check each notification to see if the recipient is the same as the advertisement creator
-    for (const notification of allNotifications) {
-      const advertisement = await ctx.db.get(notification.advertisementId);
-      
-      if (advertisement && advertisement.shopOwnerId === notification.recipientUserId) {
-        // This is a shopkeeper receiving notification for their own advertisement
-        await ctx.db.delete(notification._id);
-        deletedCount++;
-      }
-    }
-    
-    return { deletedCount };
+    // Fetch at most 500 notifications at a time to avoid memory issues
+    const allNotifications = await ctx.db.query("notifications").take(500);
+
+    // Fetch all referenced advertisements in parallel (deduplicated)
+    const adIds = [...new Set(allNotifications.map(n => n.advertisementId))];
+    const ads = await Promise.all(adIds.map(id => ctx.db.get(id)));
+    const adMap = new Map(ads.filter(Boolean).map(ad => [ad!._id, ad!]));
+
+    // Identify notifications to delete
+    const toDelete = allNotifications.filter(notification => {
+      const advertisement = adMap.get(notification.advertisementId);
+      return advertisement && advertisement.shopOwnerId === notification.recipientUserId;
+    });
+
+    // Delete in parallel
+    await Promise.all(toDelete.map(n => ctx.db.delete(n._id)));
+
+    return { deletedCount: toDelete.length };
   },
 });
 
@@ -369,12 +354,12 @@ export const cleanupShopkeeperSelfNotifications = mutation({
 export const cleanupDuplicateNotifications = mutation({
   args: {},
   handler: async (ctx, args) => {
-    // Get all notifications
-    const allNotifications = await ctx.db.query("notifications").collect();
-    
+    // Limit scan to 500 records per invocation
+    const allNotifications = await ctx.db.query("notifications").take(500);
+
     // Group by advertisementId + recipientUserId combination
     const notificationGroups = new Map<string, any[]>();
-    
+
     for (const notification of allNotifications) {
       const key = `${notification.advertisementId}_${notification.recipientUserId}`;
       if (!notificationGroups.has(key)) {
@@ -382,26 +367,20 @@ export const cleanupDuplicateNotifications = mutation({
       }
       notificationGroups.get(key)!.push(notification);
     }
-    
-    let deletedCount = 0;
-    
-    // For each group, keep only the earliest notification and delete the rest
-    for (const [key, notifications] of notificationGroups) {
+
+    // Collect all IDs to delete across all duplicate groups
+    const toDeleteIds: any[] = [];
+    for (const [_key, notifications] of notificationGroups) {
       if (notifications.length > 1) {
-        // Sort by sentAt time, keep the earliest
         notifications.sort((a, b) => a.sentAt - b.sentAt);
-        const toKeep = notifications[0];
-        const toDelete = notifications.slice(1);
-        
-        // Delete duplicates
-        for (const duplicate of toDelete) {
-          await ctx.db.delete(duplicate._id);
-          deletedCount++;
-        }
+        toDeleteIds.push(...notifications.slice(1).map(n => n._id));
       }
     }
-    
-    return { deletedCount };
+
+    // Delete all duplicates in parallel
+    await Promise.all(toDeleteIds.map(id => ctx.db.delete(id)));
+
+    return { deletedCount: toDeleteIds.length };
   },
 });
 
@@ -409,82 +388,51 @@ export const cleanupDuplicateNotifications = mutation({
 export const fixShopkeeperSelfNotifications = mutation({
   args: {},
   handler: async (ctx) => {
-    // Get all advertisements
-    const advertisements = await ctx.db.query("advertisements").collect();
-    
+    // Process at most 100 advertisements per call to avoid timeout
+    const advertisements = await ctx.db.query("advertisements").take(100);
+
+    // Batch-fetch all shopkeepers in parallel
+    const ownerIds = [...new Set(advertisements.map(ad => ad.shopOwnerId))];
+    const shopkeepers = await Promise.all(ownerIds.map(id => ctx.db.get(id)));
+    const shopkeeperMap = new Map(shopkeepers.filter(Boolean).map(s => [s!._id, s!]));
+
     let notificationsCreated = 0;
-    
+
     for (const advertisement of advertisements) {
-      // Get the shopkeeper who created this advertisement
-      const shopkeeper = await ctx.db.get(advertisement.shopOwnerId);
-      
-      // Check if shopkeeper has customer role or dual role
-      if (shopkeeper && shopkeeper.role === "customer") {
-        // Check if notification already exists
-        const existingNotification = await ctx.db
-          .query("notifications")
-          .withIndex("by_advertisement_recipient", (q) => 
-            q.eq("advertisementId", advertisement._id).eq("recipientUserId", shopkeeper._id)
-          )
-          .first();
-        
-        if (!existingNotification) {
-          // Create notification for shopkeeper to see their own advertisement
-          await ctx.db.insert("notifications", {
-            advertisementId: advertisement._id,
-            recipientUserId: shopkeeper._id,
-            shopId: advertisement.shopId,
-            message: "New advertisement from your shop",
-            isRead: false,
-            sentAt: Date.now(),
-          });
-          notificationsCreated++;
-        }
+      const shopkeeper = shopkeeperMap.get(advertisement.shopOwnerId);
+      if (!shopkeeper || shopkeeper.role !== "customer") continue;
+
+      const existingNotification = await ctx.db
+        .query("notifications")
+        .withIndex("by_advertisement_recipient", (q) =>
+          q.eq("advertisementId", advertisement._id).eq("recipientUserId", shopkeeper._id)
+        )
+        .first();
+
+      if (!existingNotification) {
+        await ctx.db.insert("notifications", {
+          advertisementId: advertisement._id,
+          recipientUserId: shopkeeper._id,
+          shopId: advertisement.shopId,
+          message: "New advertisement from your shop",
+          isRead: false,
+          sentAt: Date.now(),
+        });
+        notificationsCreated++;
       }
     }
-    
+
     return { notificationsCreated };
   },
 });
 
-// Utility function to ensure all users see all advertisements
+// DISABLED: ensureAllUsersHaveAllNotifications was O(ads × users) = potentially millions
+// of DB calls in a single function. Notifications are now created per-user at send time
+// via sendNotificationsToNearbyUsers. Do not re-enable this function.
 export const ensureAllUsersHaveAllNotifications = mutation({
   args: {},
-  handler: async (ctx) => {
-    // Get all advertisements
-    const advertisements = await ctx.db.query("advertisements").collect();
-    
-    // Get ALL users (both customers and shopkeepers)
-    const allUsers = await ctx.db.query("users").collect();
-    
-    let notificationsCreated = 0;
-    
-    for (const advertisement of advertisements) {
-      for (const user of allUsers) {
-        // Check if notification already exists
-        const existingNotification = await ctx.db
-          .query("notifications")
-          .withIndex("by_advertisement_recipient", (q) => 
-            q.eq("advertisementId", advertisement._id).eq("recipientUserId", user._id)
-          )
-          .first();
-        
-        if (!existingNotification) {
-          // Create notification for this user
-          await ctx.db.insert("notifications", {
-            advertisementId: advertisement._id,
-            recipientUserId: user._id,
-            shopId: advertisement.shopId,
-            message: "New advertisement available",
-            isRead: false,
-            sentAt: advertisement.createdAt || Date.now(),
-          });
-          notificationsCreated++;
-        }
-      }
-    }
-    
-    return { notificationsCreated };
+  handler: async (_ctx) => {
+    return { notificationsCreated: 0, disabled: true };
   },
 });
 
@@ -566,21 +514,16 @@ export const sendPushNotificationToNearbyUsers = action({
         };
       }
 
-      // 🔍 NEW: Check subscription status for each player ID
-      const subscribedPlayerIds: string[] = [];
-      
-      for (const playerId of potentialPlayerIds) {
-        const subscriptionCheck = await ctx.runAction(api.advertisements.checkPlayerSubscription, {
-          playerId,
-        });
-        
-        if (subscriptionCheck.isSubscribed) {
-          subscribedPlayerIds.push(playerId);
-          console.log(`✅ Player ${playerId} is subscribed`);
-        } else {
-          console.log(`❌ Player ${playerId} is NOT subscribed: valid=${subscriptionCheck.isValid}, notificationTypes=${subscriptionCheck.notificationTypes}`);
-        }
-      }
+      // Check subscription status for all player IDs in parallel
+      const subscriptionResults = await Promise.all(
+        potentialPlayerIds.map(playerId =>
+          ctx.runAction(api.advertisements.checkPlayerSubscription, { playerId })
+            .then(result => ({ playerId, ...result }))
+        )
+      );
+      const subscribedPlayerIds = subscriptionResults
+        .filter(r => r.isSubscribed)
+        .map(r => r.playerId);
 
       console.log(`📱 Found ${subscribedPlayerIds.length} actually subscribed users out of ${potentialPlayerIds.length}`);
 
@@ -781,6 +724,6 @@ export const getAdvertisementById = query({
 export const getAllAdvertisements= query({
   args: {},
   handler: async (ctx) => {
-    return await ctx.db.query("advertisements").collect();
+    return await ctx.db.query("advertisements").order("desc").take(200);
   },
 });

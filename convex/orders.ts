@@ -125,47 +125,55 @@ export const getShopOrderHistory = query({
   },
 });
 
-// Get order history for all shops owned by a user
+// Get order history (completed/rejected/cancelled) for all shops owned by a user
 export const getUserOrderHistory = query({
   args: { ownerUid: v.id("users") },
   handler: async (ctx, args) => {
-    // First get all shops owned by the user
+    // 1. Get all shops owned by this user
     const shops = await ctx.db
       .query("shops")
       .withIndex("by_owner", (q) => q.eq("ownerUid", args.ownerUid))
       .collect();
-    
-    // Get order history for all shops
-    const allOrders = [];
-    for (const shop of shops) {
-      const orders = await ctx.db
-        .query("orders")
-        .withIndex("by_shop", (q) => q.eq("shopId", shop._id))
-        .filter((q) => q.or(
-          q.eq(q.field("status"), "completed"), 
-          q.eq(q.field("status"), "rejected"),
-          q.eq(q.field("status"), "cancelled")
-        ))
-        .collect();
-      
-      // Enhance orders with customer information and shop name
-      const enhancedOrders = await Promise.all(
-        orders.map(async (order) => {
-          const customer = await ctx.db.get(order.customerId);
-          return {
-            ...order,
-            shopName: shop.name,
-            customerName: customer?.name || "Unknown Customer",
-            customerMobile: customer?.phone || null,
-          };
-        })
-      );
-      
-      allOrders.push(...enhancedOrders);
-    }
-    
-    // Sort all orders by creation date (newest first)
-    return allOrders.sort((a, b) => b.createdAt - a.createdAt);
+
+    if (shops.length === 0) return [];
+
+    // 2. Fetch orders for all shops in parallel
+    const allOrderArrays = await Promise.all(
+      shops.map(shop =>
+        ctx.db
+          .query("orders")
+          .withIndex("by_shop", (q) => q.eq("shopId", shop._id))
+          .filter((q) =>
+            q.or(
+              q.eq(q.field("status"), "completed"),
+              q.eq(q.field("status"), "rejected"),
+              q.eq(q.field("status"), "cancelled")
+            )
+          )
+          .collect()
+          .then(orders => orders.map(o => ({ ...o, shopName: shop.name })))
+      )
+    );
+
+    const allOrders = allOrderArrays.flat();
+    if (allOrders.length === 0) return [];
+
+    // 3. Batch-fetch all unique customers in one parallel round
+    const uniqueCustomerIds = [...new Set(allOrders.map(o => o.customerId))];
+    const customers = await Promise.all(uniqueCustomerIds.map(id => ctx.db.get(id)));
+    const customerMap = new Map(customers.filter(Boolean).map(c => [c!._id, c!]));
+
+    // 4. Enrich orders with customer info
+    const enriched = allOrders.map(order => {
+      const customer = customerMap.get(order.customerId);
+      return {
+        ...order,
+        customerName: customer?.name ?? "Unknown Customer",
+        customerMobile: customer?.phone ?? null,
+      };
+    });
+
+    return enriched.sort((a, b) => b.createdAt - a.createdAt);
   },
 });
 

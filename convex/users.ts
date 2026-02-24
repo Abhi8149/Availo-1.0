@@ -142,124 +142,62 @@ export const getUser = query({
 });
 
 export const deleteUserAccount = mutation({
-  args: { 
+  args: {
     userId: v.id("users"),
     password: v.string()
   },
   handler: async (ctx, args) => {
-    // Get the user first
     const user = await ctx.db.get(args.userId);
-    
-    if (!user) {
-      throw new Error("User not found");
-    }
+    if (!user) throw new Error("User not found");
+    if (!user.password) throw new Error("Password not set for this account");
 
-    // Verify password using bcrypt (synchronous)
-    if (!user.password) {
-      throw new Error("Password not set for this account");
-    }
-    
     const isPasswordValid = verifyPassword(args.password, user.password);
-    
-    if (!isPasswordValid) {
-      throw new Error("Incorrect password");
-    }
+    if (!isPasswordValid) throw new Error("Incorrect password");
 
-    // Delete all user-related data
-    
-    // 1. Delete user's shops if they are a shopkeeper
-    const userShops = await ctx.db
-      .query("shops")
-      .withIndex("by_owner", (q) => q.eq("ownerUid", args.userId))
-      .collect();
-    
-    const deletedAdvertisementIds: any[] = [];
-    
-    for (const shop of userShops) {
-      // Delete all items in each shop
-      const shopItems = await ctx.db
-        .query("items")
-        .withIndex("by_shop", (q) => q.eq("shopId", shop._id))
-        .collect();
-      
-      for (const item of shopItems) {
-        await ctx.db.delete(item._id);
-      }
-      
-      // Get all advertisements for this shop (to track for notification cleanup)
-      const shopAds = await ctx.db
-        .query("advertisements")
-        .withIndex("by_shop", (q) => q.eq("shopId", shop._id))
-        .collect();
-      
-      // Collect advertisement IDs for notification cleanup
-      deletedAdvertisementIds.push(...shopAds.map(ad => ad._id));
-      
-      // Delete all advertisements for each shop
-      for (const ad of shopAds) {
-        await ctx.db.delete(ad._id);
-      }
-      
-      // Delete the shop
-      await ctx.db.delete(shop._id);
-    }
+    // 1. Fetch shops in parallel with user's own notifications
+    const [userShops, userNotifications, userCodes, userResetCodes] = await Promise.all([
+      ctx.db.query("shops").withIndex("by_owner", (q) => q.eq("ownerUid", args.userId)).collect(),
+      ctx.db.query("notifications").withIndex("by_recipient", (q) => q.eq("recipientUserId", args.userId)).collect(),
+      ctx.db.query("verificationCodes").withIndex("by_userId", (q) => q.eq("userId", args.userId.toString())).collect(),
+      ctx.db.query("passwordResetCodes").filter((q) => q.eq(q.field("email"), user.email)).collect(),
+    ]);
 
-    // 2. Delete ALL notifications related to this shopkeeper's advertisements
-    // This includes notifications sent to OTHER customers about these advertisements
-    for (const advertisementId of deletedAdvertisementIds) {
-      const adNotifications = await ctx.db
-        .query("notifications")
-        .withIndex("by_advertisement", (q) => q.eq("advertisementId", advertisementId))
-        .collect();
-      
-      for (const notification of adNotifications) {
-        await ctx.db.delete(notification._id);
-      }
-    }
+    // 2. For each shop: fetch items, ads (and their notifications) in parallel
+    const shopDataList = await Promise.all(
+      userShops.map(async shop => {
+        const [items, ads, shopNotifications] = await Promise.all([
+          ctx.db.query("items").withIndex("by_shop", (q) => q.eq("shopId", shop._id)).collect(),
+          ctx.db.query("advertisements").withIndex("by_shop", (q) => q.eq("shopId", shop._id)).collect(),
+          ctx.db.query("notifications").withIndex("by_shop", (q) => q.eq("shopId", shop._id)).collect(),
+        ]);
+        return { shop, items, ads, shopNotifications };
+      })
+    );
 
-    // 3. Delete user's notifications (where this user was the recipient)
-    const userNotifications = await ctx.db
-      .query("notifications")
-      .withIndex("by_recipient", (q) => q.eq("recipientUserId", args.userId))
-      .collect();
-    
-    for (const notification of userNotifications) {
-      await ctx.db.delete(notification._id);
-    }
+    // 3. Fetch all ad-related notifications in parallel
+    const allAdIds = shopDataList.flatMap(d => d.ads.map(ad => ad._id));
+    const adNotificationArrays = await Promise.all(
+      allAdIds.map(adId =>
+        ctx.db.query("notifications").withIndex("by_advertisement", (q) => q.eq("advertisementId", adId)).collect()
+      )
+    );
 
-    // 4. Delete user's verification codes
-    const userCodes = await ctx.db
-      .query("verificationCodes")
-      .withIndex("by_userId", (q) => q.eq("userId", args.userId.toString()))
-      .collect();
-    
-    for (const code of userCodes) {
-      await ctx.db.delete(code._id);
-    }
+    // 4. Collect every document ID that must be deleted
+    const allIdsToDelete: any[] = [
+      ...userNotifications.map(n => n._id),
+      ...userCodes.map(c => c._id),
+      ...userResetCodes.map(r => r._id),
+      ...shopDataList.flatMap(d => [
+        ...d.items.map(i => i._id),
+        ...d.ads.map(a => a._id),
+        ...d.shopNotifications.map(n => n._id),
+      ]),
+      ...adNotificationArrays.flat().map(n => n._id),
+    ];
 
-    // 5. Delete user's password reset codes
-    const userResetCodes = await ctx.db
-      .query("passwordResetCodes")
-      .filter((q) => q.eq(q.field("email"), user.email))
-      .collect();
-    
-    for (const resetCode of userResetCodes) {
-      await ctx.db.delete(resetCode._id);
-    }
-
-    // 6. Clean up any remaining notifications by shop (double-check cleanup)
-    for (const shop of userShops) {
-      const remainingShopNotifications = await ctx.db
-        .query("notifications")
-        .withIndex("by_shop", (q) => q.eq("shopId", shop._id))
-        .collect();
-      
-      for (const notification of remainingShopNotifications) {
-        await ctx.db.delete(notification._id);
-      }
-    }
-
-    // 7. Finally, delete the user
+    // 5. Delete everything in parallel, then delete shops, then delete user
+    await Promise.all(allIdsToDelete.map(id => ctx.db.delete(id)));
+    await Promise.all(userShops.map(shop => ctx.db.delete(shop._id)));
     await ctx.db.delete(args.userId);
 
     return { success: true, message: "Account and all related data deleted successfully" };
@@ -306,29 +244,26 @@ export const getNearbyUsers = query({
     radiusKm: v.number(),
   },
   handler: async (ctx, args) => {
-    // Get all users with location data and push notifications enabled
+    // Load users who have location + push notifications enabled (capped at 5000)
     const allUsers = await ctx.db
       .query("users")
-      .filter((q) => 
+      .filter((q) =>
         q.and(
           q.neq(q.field("location"), undefined),
           q.neq(q.field("oneSignalPlayerId"), undefined),
           q.eq(q.field("pushNotificationsEnabled"), true)
         )
       )
-      .collect();
+      .take(5000);
 
-    // Filter users within radius using Haversine formula
     const nearbyUsers = allUsers.filter(user => {
       if (!user.location) return false;
-      
       const distance = calculateDistance(
         args.shopLat,
         args.shopLng,
         user.location.lat,
         user.location.lng
       );
-      console.log("The radius set by shopkeeper is",args.radiusKm);
       return distance <= args.radiusKm;
     });
 
@@ -348,30 +283,23 @@ export const getNearbyUsersForInApp = query({
     radiusKm: v.number(),
   },
   handler: async (ctx, args) => {
-    // Get all users with location data and push notifications enabled
+    // Load users who have location (capped at 5000 to prevent timeout)
     const allUsers = await ctx.db
       .query("users")
-      .filter((q) => 
-        q.and(
-          q.neq(q.field("location"), undefined)
-        )
-      )
-      .collect();
+      .filter((q) => q.neq(q.field("location"), undefined))
+      .take(5000);
 
-    // Filter users within radius using Haversine formula
     const nearbyUsers = allUsers.filter(user => {
       if (!user.location) return false;
-      
       const distance = calculateDistance(
         args.shopLat,
         args.shopLng,
         user.location.lat,
         user.location.lng
       );
-      console.log("The radius set by shopkeeper is",args.radiusKm);
       return distance <= args.radiusKm;
     });
-    console.log("Nearby users and there addresses are",nearbyUsers);
+
     return nearbyUsers.map(user => ({
       _id: user._id,
       name: user.name,

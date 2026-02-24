@@ -117,22 +117,25 @@ export const searchItems = query({
     inStock: v.optional(v.boolean()),
   },
   handler: async (ctx, args) => {
-    let items = await ctx.db.query("items").collect();
+    let items: any[];
 
-    // Filter by category if provided
+    // Use category index when available to avoid full table scan
     if (args.category) {
-      items = items.filter(item => item.category === args.category);
+      items = await ctx.db
+        .query("items")
+        .withIndex("by_category", (q) => q.eq("category", args.category!))
+        .take(500);
+    } else {
+      items = await ctx.db.query("items").order("desc").take(500);
     }
 
-    // Filter by stock status if provided
     if (args.inStock !== undefined) {
       items = items.filter(item => item.inStock === args.inStock);
     }
 
-    // Filter by search term if provided
     if (args.searchTerm) {
       const searchLower = args.searchTerm.toLowerCase();
-      items = items.filter(item => 
+      items = items.filter(item =>
         item.name.toLowerCase().includes(searchLower) ||
         (item.description && item.description.toLowerCase().includes(searchLower)) ||
         (item.category && item.category.toLowerCase().includes(searchLower))
@@ -150,22 +153,25 @@ export const getItemsWithShopInfo = query({
     inStock: v.optional(v.boolean()),
   },
   handler: async (ctx, args) => {
-    let items = await ctx.db.query("items").collect();
+    let items: any[];
 
-    // Filter by category if provided
+    // Use category index to reduce scan size
     if (args.category) {
-      items = items.filter(item => item.category === args.category);
+      items = await ctx.db
+        .query("items")
+        .withIndex("by_category", (q) => q.eq("category", args.category!))
+        .take(500);
+    } else {
+      items = await ctx.db.query("items").order("desc").take(500);
     }
 
-    // Filter by stock status if provided
     if (args.inStock !== undefined) {
       items = items.filter(item => item.inStock === args.inStock);
     }
 
-    // Filter by search term if provided and not empty
     if (args.searchTerm && args.searchTerm.trim().length > 0) {
       const searchLower = args.searchTerm.toLowerCase().trim();
-      items = items.filter(item => 
+      items = items.filter(item =>
         item.name.toLowerCase().includes(searchLower) ||
         (item.description && item.description.toLowerCase().includes(searchLower)) ||
         (item.category && item.category.toLowerCase().includes(searchLower)) ||
@@ -174,18 +180,15 @@ export const getItemsWithShopInfo = query({
       );
     }
 
-    // Get shop info for each item
-    const itemsWithShopInfo = await Promise.all(
-      items.map(async (item) => {
-        const shop = await ctx.db.get(item.shopId);
-        return {
-          ...item,
-          shop,
-        };
-      })
-    );
+    // Fetch all unique shops in one parallel batch instead of N sequential calls
+    const uniqueShopIds = [...new Set(items.map(item => item.shopId))];
+    const shops = await Promise.all(uniqueShopIds.map(id => ctx.db.get(id)));
+    const shopMap = new Map(shops.filter(Boolean).map(s => [s!._id, s!]));
 
-    return itemsWithShopInfo;
+    return items.map(item => ({
+      ...item,
+      shop: shopMap.get(item.shopId) ?? null,
+    }));
   },
 });
 
@@ -219,6 +222,6 @@ export const getItemByBarcode = query({
 export const getAllItems = query({
   args: {},
   handler: async (ctx) => {
-    return await ctx.db.query("items").collect();
+    return await ctx.db.query("items").order("desc").take(500);
   },
 });

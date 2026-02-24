@@ -94,11 +94,9 @@ export const createPasswordResetCode = mutation({
     const existingCodes = await ctx.db
       .query("passwordResetCodes")
       .filter((q) => q.eq(q.field("email"), args.email))
-      .collect();
-    
-    for (const code of existingCodes) {
-      await ctx.db.delete(code._id);
-    }
+      .take(10);
+
+    await Promise.all(existingCodes.map(code => ctx.db.delete(code._id)));
 
     // Create new reset code (expires in 10 minutes)
     const resetCodeId = await ctx.db.insert("passwordResetCodes", {
@@ -164,11 +162,9 @@ export const cleanupExpiredCodes = internalMutation({
     const expiredCodes = await ctx.db
       .query("passwordResetCodes")
       .filter((q) => q.lt(q.field("expiresAt"), Date.now()))
-      .collect();
+      .take(200);
 
-    for (const code of expiredCodes) {
-      await ctx.db.delete(code._id);
-    }
+    await Promise.all(expiredCodes.map(code => ctx.db.delete(code._id)));
 
     console.log(`🧹 Cleaned up ${expiredCodes.length} expired password reset codes`);
     return { deletedCount: expiredCodes.length };

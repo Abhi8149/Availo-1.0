@@ -183,12 +183,10 @@ export const cleanupExpiredCodes = internalMutation({
     const expiredCodes = await ctx.db
       .query("verificationCodes")
       .filter((q) => q.lt(q.field("expiresAt"), now))
-      .collect();
-    
-    for (const code of expiredCodes) {
-      await ctx.db.delete(code._id);
-    }
-    
+      .take(200);
+
+    await Promise.all(expiredCodes.map(code => ctx.db.delete(code._id)));
+
     console.log(`🧹 Cleaned up ${expiredCodes.length} expired verification codes`);
     return { deleted: expiredCodes.length };
   },
