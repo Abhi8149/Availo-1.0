@@ -10,6 +10,7 @@
 
 import type * as admin from "../admin.js";
 import type * as advertisements from "../advertisements.js";
+import type * as appConfig from "../appConfig.js";
 import type * as auth from "../auth.js";
 import type * as crons from "../crons.js";
 import type * as debug from "../debug.js";
@@ -32,6 +33,7 @@ import type {
 declare const fullApi: ApiFromModules<{
   admin: typeof admin;
   advertisements: typeof advertisements;
+  appConfig: typeof appConfig;
   auth: typeof auth;
   crons: typeof crons;
   debug: typeof debug;

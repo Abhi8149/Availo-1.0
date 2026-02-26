@@ -7,7 +7,10 @@ import { StatusBar } from 'expo-status-bar';
 import { Stack } from "expo-router";
 import { GestureHandlerRootView } from 'react-native-gesture-handler';
 import { ErrorBoundary } from "../components/common/ErrorBoundary";
+import ForceUpdateModal from "../components/common/ForceUpdateModal";
 import { OneSignalService } from "../services/oneSignalService";
+import { useOTAUpdate } from "../hooks/useOTAUpdate";
+import { useForceUpdate } from "../hooks/useForceUpdate";
 import { Linking } from 'react-native';
 import { router } from 'expo-router';
 import * as SecureStore from 'expo-secure-store';
@@ -59,6 +62,15 @@ const convex = new ConvexReactClient(getConvexUrl(), {
 });
 
 export default function RootLayout() {
+  // OTA update: check for updates every time the app opens
+  const { autoUpdate, channel, runtimeVersion } = useOTAUpdate();
+
+  useEffect(() => {
+    // Check for OTA updates on app start
+    autoUpdate();
+    console.log(`📱 App Channel: ${channel}, Runtime: ${runtimeVersion}`);
+  }, []);
+
   useEffect(() => {
     // Initialize OneSignal
     console.log('🚀 Root layout mounting - initializing OneSignal...');
@@ -144,12 +156,28 @@ export default function RootLayout() {
           <View style={{ flex: 1, backgroundColor: '#FAFAFA' }}>
             <ConvexProvider client={convex}>
               <ClerkLoaded>
-                <Stack screenOptions={{ headerShown: false }} />
+                <AppContent />
               </ClerkLoaded>
             </ConvexProvider>
           </View>
         </ClerkProvider>
       </ErrorBoundary>
     </GestureHandlerRootView>
+  );
+}
+
+/** Inner component rendered inside ConvexProvider so useForceUpdate can query the DB */
+function AppContent() {
+  const { updateRequired, currentVersion, minVersion } = useForceUpdate();
+
+  return (
+    <>
+      <ForceUpdateModal
+        visible={updateRequired}
+        currentVersion={currentVersion}
+        minVersion={minVersion}
+      />
+      <Stack screenOptions={{ headerShown: false }} />
+    </>
   );
 }

@@ -196,4 +196,12 @@ export default defineSchema({
   })
     .index("by_key", ["key"])
     .index("by_expiration", ["expiresAt"]),
+
+  // App configuration - stores minimum required app version for force update
+  appConfig: defineTable({
+    key: v.string(), // e.g., "minAppVersion"
+    value: v.string(), // e.g., "2.1.0"
+    updatedAt: v.number(),
+  })
+    .index("by_key", ["key"]),
 });
